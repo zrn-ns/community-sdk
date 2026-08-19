@@ -75,6 +75,13 @@
 #define CMD_X3_PARTIAL_IN         0x91 // PTIN — enter partial mode
 #define CMD_X3_PARTIAL_OUT        0x92 // PTOUT — exit partial mode
 
+// UC8279d-only commands (newer X3 controller variant). The command space
+// largely overlaps UC8253 (PSR/PON/POF/DTM1/DSP/DRF/DTM2/CDI/PTL/PTIN/PTOUT
+// share opcodes and meanings), so the CMD_X3_* defines above are reused.
+#define CMD_X3U_DEEP_SLEEP        0x07 // DSLP — check code 0xA5
+#define CMD_X3U_CCSET             0xE0 // CCSET (AA pre-conditioning only)
+#define CMD_X3U_TSSET             0xE5 // TSSET (AA pre-conditioning only)
+
 // Custom LUT for fast refresh (differential 3-pass mode, 12 frames)
 const unsigned char lut_grayscale[] PROGMEM = {
     // 00 black/white
@@ -383,6 +390,106 @@ const uint8_t lut_x3_bb_aa_pre_bw[] PROGMEM = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 
+// ---------------------------------------------------------------------------
+// UC8279d X3 (newer production units, 792x528, panel "ZHX368", LUT_VER 0x66)
+// waveform banks and init script — ported from freeink-sdk Uc8279X3Luts.h,
+// itself reverse-engineered from the stock Xteink X3 firmware (update.bin,
+// Jul 3 2026, descriptor set "ZHX368_8279" at DROM 0x3c25a5e0).
+//
+// These UC8279d modules ship a BLANK MTP (no factory Command Default Setting,
+// no per-temperature LUTs), so the host must drive EVERYTHING: geometry, PSR
+// (REG=1 external LUT), drive voltages, and these waveform tables.
+//
+// Table format:
+//   BW_GC / BW_DU / XTF_PRE_BW_MID : 5 x 43 bytes, COMMAND-PREFIXED
+//       (byte 0 = 0x20..0x24 = VCOM/WW/BW/WB/BB LUT register). Trailing
+//       bytes not listed are zero (aggregate init zero-fills).
+//   XTF_AA                          : 5 x 49 bytes, RAW (no command prefix;
+//       the loader sends the register 0x20+t separately).
+//
+// Refresh flow (verified against the live stock methods by the freeink RE):
+// NEITHER B/W path writes E0/E5, and NEITHER seeds DTM1 white — both diff the
+// new frame (DTM2) against the REAL previous frame (DTM1). GC vs DU is only
+// the waveform bank choice. CDI is a SINGLE byte: 0x97 on the first refresh
+// after init, 0xD7 on later refreshes. E0=0x02 / E5=0x5A appear ONLY in the
+// AA pre-conditioning pass, never in plain B/W refreshes.
+
+// B/W GC (full-quality) bank.
+const uint8_t lut_x3u_bw_gc[5][43] PROGMEM = {
+    {0x20, 0x01, 0x1A, 0x1A, 0x01, 0x00, 0x01, 0x01},
+    {0x21, 0x01, 0x5A, 0x9A, 0x01, 0x00, 0x01, 0x01},
+    {0x22, 0x01, 0x1A, 0x9A, 0x01, 0x00, 0x01, 0x01},
+    {0x23, 0x01, 0x1A, 0x5A, 0x01, 0x00, 0x01, 0x01},
+    {0x24, 0x01, 0x9A, 0x5A, 0x01, 0x00, 0x01, 0x01},
+};
+
+// B/W DU (fast/partial differential) bank.
+const uint8_t lut_x3u_bw_du[5][43] PROGMEM = {
+    {0x20, 0x01, 0x07, 0x01, 0x06, 0x06, 0x01, 0x01, 0x01, 0x06, 0x01, 0x00,
+     0x00, 0x01},
+    {0x21, 0x01, 0x07, 0x81, 0x06, 0x06, 0x01, 0x01, 0x01, 0x06, 0x01, 0x00,
+     0x00, 0x01},
+    {0x22, 0x01, 0x87, 0x81, 0x86, 0x86, 0x01, 0x01, 0x01, 0x86, 0x01, 0x00,
+     0x00, 0x01},
+    {0x23, 0x01, 0x47, 0x41, 0x46, 0x46, 0x01, 0x01, 0x01, 0x46, 0x01, 0x00,
+     0x00, 0x01},
+    {0x24, 0x01, 0x07, 0x01, 0x06, 0x06, 0x01, 0x01, 0x01, 0x06, 0x01, 0x00,
+     0x00, 0x01},
+};
+
+// XTF anti-aliased 4-level grayscale bank (raw 49-byte tables).
+const uint8_t lut_x3u_xtf_aa[5][49] PROGMEM = {
+    {0x01, 0x03, 0x02, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x01, 0x01},
+    {0x01, 0x03, 0x02, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x01, 0x01},
+    {0x01, 0x83, 0x82, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x01, 0x01},
+    {0x01, 0x03, 0x82, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x01, 0x01},
+    {0x01, 0x03, 0x02, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+     0x01, 0x01},
+};
+
+// XTF pre-conditioning "AA-pre-BW(mid)" bank — the gentle settle pass the OEM
+// runs before an anti-aliased grayscale overlay.
+const uint8_t lut_x3u_xtf_pre_bw_mid[5][43] PROGMEM = {
+    {0x20, 0x01, 0x06, 0x01, 0x06, 0x06, 0x01, 0x01, 0x01, 0x02, 0x04, 0x00,
+     0x00, 0x01, 0x01},
+    {0x21, 0x01, 0x06, 0x81, 0x06, 0x06, 0x01, 0x01, 0x01, 0x02, 0x04, 0x00,
+     0x00, 0x01, 0x01},
+    {0x22, 0x01, 0x86, 0x81, 0x86, 0x86, 0x01, 0x01, 0x01, 0x82, 0x84, 0x00,
+     0x00, 0x01, 0x01},
+    {0x23, 0x01, 0x46, 0x41, 0x46, 0x46, 0x01, 0x01, 0x01, 0x42, 0x44, 0x00,
+     0x00, 0x01, 0x01},
+    {0x24, 0x01, 0x06, 0x01, 0x06, 0x06, 0x01, 0x01, 0x01, 0x02, 0x44, 0x00,
+     0x00, 0x01, 0x01},
+};
+
+// Power-on init register script (recovered from the stock 8279 init,
+// FUN_42014ad4). Encoded as {cmd, len, data...} records. PSR 0x3F sets REG=1
+// (external LUT); the PTL window defines the active 792x528 area in place of
+// TRES; PWR/VDCS supply the drive rails without which nothing develops. Note
+// the script ends inside PTIN — every display pass re-enters the window via
+// grayWindowInX3Uc8279() and exits with PTOUT, so this is harmless.
+const uint8_t x3u_init_script[] PROGMEM = {
+    0x00, 2, 0x3F, 0x4A,                                            // PSR
+    0x91, 0,                                                        // PTIN
+    0x90, 9, 0x00, 0x00, 0x03, 0x17, 0x00, 0x00, 0x02, 0x0F, 0x01,  // PTL 792x528
+    0x03, 1, 0x20,                                                  // PFS
+    0x01, 5, 0x43, 0x00, 0x78, 0x78, 0x17,                          // PWR (drive rails)
+    0x82, 1, 0x24,                                                  // VDCS (VCOM_DC)
+    0x06, 3, 0x25, 0x25, 0x3C,                                      // BTST
+    0x30, 1, 0x0F,                                                  // PLL
+    0xE1, 1, 0x02,                                                  // gate scan
+};
+
+constexpr uint8_t X3U_CDI_FIRST = 0x97;  // first refresh after init
+constexpr uint8_t X3U_CDI_LATER = 0xD7;  // subsequent refreshes (border hold)
+// AA pre-conditioning pass only — NOT used by plain B/W GC/DU refreshes.
+constexpr uint8_t X3U_AA_PRE_E0 = 0x02;
+constexpr uint8_t X3U_AA_PRE_E5 = 0x5A;
+
 void EInkDisplay::setDisplayDimensions(uint16_t width, uint16_t height) {
   displayWidth = width;
   displayHeight = height;
@@ -394,6 +501,12 @@ void EInkDisplay::setDisplayDimensions(uint16_t width, uint16_t height) {
 void EInkDisplay::setDisplayX3() {
   setDisplayDimensions(X3_DISPLAY_WIDTH, X3_DISPLAY_HEIGHT);
   _x3Mode = true;
+}
+
+void EInkDisplay::setDisplayX3Uc8279() {
+  // Geometry and pins are identical to the UC8253 X3; only the variant flag
+  // changes. Do NOT call setDisplayDimensions() here — it resets _x3Mode.
+  _uc8279 = true;
 }
 
 void EInkDisplay::requestResync(uint8_t settlePasses) {
@@ -504,6 +617,7 @@ void EInkDisplay::begin() {
   // Initialize to white
   memset(frameBuffer0, 0xFF, bufferSize);
   _x3RedRamSynced = false;
+  _uc8279FirstRefresh = true;
   _x3InitialFullSyncsRemaining = _x3Mode ? 2 : 0;
   _x3ForceFullSyncNext = false;
   _x3ForcedConditionPassesNext = 0;
@@ -562,7 +676,9 @@ void EInkDisplay::resetDisplay() {
   digitalWrite(_rst, HIGH);
   delay(20);
   digitalWrite(_rst, LOW);
-  delay(2);
+  // UC8279d: the freeink-sdk reference holds RST low 10 ms before replaying
+  // the blank-MTP init script; keep the bench-proven 2 ms for everything else.
+  delay(_uc8279 ? 10 : 2);
   digitalWrite(_rst, HIGH);
   delay(20);
   if (Serial)
@@ -780,8 +896,61 @@ void EInkDisplay::waitWhileBusy(const char *comment) {
   pollBusy(comment, "Wait complete");
 }
 
+// ---- UC8279d (newer X3) primitives ----------------------------------------
+// Ported from freeink-sdk Uc8279Driver. One deliberate divergence: freeink's
+// EpdBus sends LUT/CDI as separate command + data transactions (two CS
+// pulses); this port fuses them into single-CS sendCommandDataX3 bursts, the
+// framing the UC8253 path already uses on this controller family.
+
+void EInkDisplay::sendInitScriptX3Uc8279() {
+  uint16_t i = 0;
+  while (i < sizeof(x3u_init_script)) {
+    const uint8_t cmd = x3u_init_script[i++];
+    const uint8_t n = x3u_init_script[i++];
+    sendCommandDataX3(cmd, &x3u_init_script[i], n);
+    i += n;
+  }
+}
+
+void EInkDisplay::loadLutBankX3Uc8279(const uint8_t (*bank)[43]) {
+  // Command-prefixed banks: byte 0 is the LUT register (0x20-0x24), the
+  // remaining 42 bytes are its data.
+  for (int t = 0; t < 5; t++) {
+    sendCommandDataX3(bank[t][0], &bank[t][1], 42);
+  }
+}
+
+void EInkDisplay::loadXtfAaX3Uc8279() {
+  // Raw (non-prefixed) 49-byte AA tables: register 0x20+t, then the table.
+  for (int t = 0; t < 5; t++) {
+    sendCommandDataX3(static_cast<uint8_t>(CMD_X3_LUT_VCOM + t),
+                      lut_x3u_xtf_aa[t], 49);
+  }
+}
+
+void EInkDisplay::grayWindowInX3Uc8279() {
+  // PTIN + the full-panel PTL the init sets: X 0..791, Y 0..527 in gate
+  // space, PT_SCAN=1. Keeps plane writes/refresh at 99-byte rows so they
+  // align (normal mode would use the controller's native 800x600 frame).
+  static constexpr uint8_t kFullWindow[9] = {0x00, 0x00, 0x03, 0x17, 0x00,
+                                             0x00, 0x02, 0x0F, 0x01};
+  sendCommand(CMD_X3_PARTIAL_IN);
+  sendCommandDataX3(CMD_X3_PARTIAL_WINDOW, kFullWindow, 9);
+}
+
 void EInkDisplay::initDisplayController() {
 #ifndef X3_USE_X4_INIT
+  if (_x3Mode && _uc8279) {
+    // UC8279d: replay the full register bring-up (blank MTP — see the script
+    // definition). No RAM seed here, matching the freeink reference: the
+    // first displayBuffer pass seeds DTM1 white via the !_x3RedRamSynced
+    // branch before its GC refresh.
+    sendInitScriptX3Uc8279();
+    isScreenOn = false;
+    _uc8279FirstRefresh = true;
+    _x3RedRamSynced = false;
+    return;
+  }
   if (_x3Mode) {
     sendCommand(CMD_X3_PANEL_SETTING);
     sendData(0x3F); // OEM value
@@ -1043,6 +1212,23 @@ void EInkDisplay::grayscaleRevert() {
 
   inGrayscaleMode = false;
 
+  if (_x3Mode && _uc8279) {
+    // UC8279d: scrub to clean white — both planes white + the strong BW_GC
+    // bank, inside the full-panel window (freeink grayscaleRevert).
+    grayWindowInX3Uc8279();
+    fillPlaneX3(CMD_X3_DTM1, 0xFF);
+    sendCommand(CMD_X3_DATA_STOP);
+    fillPlaneX3(CMD_X3_DTM2, 0xFF);
+    sendCommand(CMD_X3_DATA_STOP);
+    sendCommandDataByteX3(CMD_X3_VCOM_DATA_INTERVAL, X3U_CDI_LATER);
+    loadLutBankX3Uc8279(lut_x3u_bw_gc);
+    triggerRefreshX3(/*turnOffScreen=*/false, "(revert)");
+    sendCommand(CMD_X3_PARTIAL_OUT);
+    _x3RedRamSynced = true;  // white baseline in both planes
+    _x3GrayState.lsbValid = false;
+    return;
+  }
+
   if (_x3Mode) {
     // X3: scrub the panel back to clean white using the OEM scrub LUT bank.
     // After differential grayscale (AA), DTM1 holds the AA LSB plane and
@@ -1109,6 +1295,41 @@ void EInkDisplay::displayGrayscaleBase(RefreshMode fallback,
   // differential would mis-drive; take the clean fallback path instead.
   const bool cleanBaseNeeded = !_x3RedRamSynced || _x3GrayState.lsbValid ||
                                _x3ForceFullSyncNext || _x3InitialFullSyncsRemaining > 0;
+
+  if (_uc8279) {
+    // UC8279d variant (freeink displayGrayscaleBase): same two-tier policy,
+    // but the settle pass runs inside the full-panel window with the
+    // single-byte CDI and the E0/E5 pre-conditioning registers the OEM AA
+    // pipeline writes (E0/E5 are AA-pass-only on this controller — the plain
+    // B/W path never touches them).
+    if (cleanBaseNeeded) {
+      displayBuffer(fallback, /*turnOffScreen=*/false);
+      grayWindowInX3Uc8279();
+      sendCommandDataByteX3(CMD_X3_VCOM_DATA_INTERVAL, X3U_CDI_LATER);
+      sendCommandDataByteX3(CMD_X3U_CCSET, X3U_AA_PRE_E0);
+      sendCommandDataByteX3(CMD_X3U_TSSET, X3U_AA_PRE_E5);
+      loadLutBankX3Uc8279(lut_x3u_xtf_pre_bw_mid);
+      triggerRefreshX3(turnOffScreen, "(graybase)");
+      sendCommand(CMD_X3_PARTIAL_OUT);
+      return;
+    }
+    grayWindowInX3Uc8279();
+    sendPlaneX3(CMD_X3_DTM2, frameBuffer, false);
+    sendCommand(CMD_X3_DATA_STOP);
+    sendCommandDataByteX3(CMD_X3_VCOM_DATA_INTERVAL, X3U_CDI_LATER);
+    sendCommandDataByteX3(CMD_X3U_CCSET, X3U_AA_PRE_E0);
+    sendCommandDataByteX3(CMD_X3U_TSSET, X3U_AA_PRE_E5);
+    loadLutBankX3Uc8279(lut_x3u_xtf_pre_bw_mid);
+    triggerRefreshX3(turnOffScreen, "(graybase)");
+    // Keep DTM1 mirroring the displayed frame; the gray plane writes that
+    // follow overwrite both planes anyway.
+    sendPlaneX3(CMD_X3_DTM1, frameBuffer, false);
+    sendCommand(CMD_X3_DATA_STOP);
+    sendCommand(CMD_X3_PARTIAL_OUT);
+    _x3RedRamSynced = true;
+    return;
+  }
+
   if (cleanBaseNeeded) {
     displayBuffer(fallback, /*turnOffScreen=*/false);
     loadLutBankX3WithCdi(0xA9, 0x07, lut_x3_vcom_aa_pre_bw_mid,
@@ -1178,9 +1399,19 @@ void EInkDisplay::preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w,
                           0x01};
   sendCommand(CMD_X3_PARTIAL_IN);
   sendCommandDataX3(CMD_X3_PARTIAL_WINDOW, win, 9);
-  loadLutBankX3WithCdi(0xA9, 0x07, lut_x3_vcom_aa_pre_bw_mid,
-                       lut_x3_ww_aa_pre_bw_mid, lut_x3_bw_aa_pre_bw_mid,
-                       lut_x3_wb_aa_pre_bw_mid, lut_x3_bb_aa_pre_bw_mid);
+  if (_uc8279) {
+    // UC8279d: single-byte CDI plus the E0/E5 pre-conditioning registers,
+    // then the variant's own pre-BW(mid) bank (freeink preconditionGrayscale).
+    sendCommandDataByteX3(CMD_X3_VCOM_DATA_INTERVAL,
+                          _uc8279FirstRefresh ? X3U_CDI_FIRST : X3U_CDI_LATER);
+    sendCommandDataByteX3(CMD_X3U_CCSET, X3U_AA_PRE_E0);
+    sendCommandDataByteX3(CMD_X3U_TSSET, X3U_AA_PRE_E5);
+    loadLutBankX3Uc8279(lut_x3u_xtf_pre_bw_mid);
+  } else {
+    loadLutBankX3WithCdi(0xA9, 0x07, lut_x3_vcom_aa_pre_bw_mid,
+                         lut_x3_ww_aa_pre_bw_mid, lut_x3_bw_aa_pre_bw_mid,
+                         lut_x3_wb_aa_pre_bw_mid, lut_x3_bb_aa_pre_bw_mid);
+  }
   triggerRefreshX3(/*turnOffScreen=*/false, "(precond)");
   sendCommand(CMD_X3_PARTIAL_OUT);
 }
@@ -1195,6 +1426,9 @@ void EInkDisplay::copyGrayscaleLsbBuffers(const uint8_t *lsbBuffer) {
     // X3 grayscale: write LSB plane raw to "old" RAM (DTM1).
     // Y-flip in-place, bulk send, Y-flip back. The const_cast is safe because
     // the buffer is fully restored before returning.
+    // UC8279d: plane writes must run inside the full-panel PTL window so the
+    // 99-byte row addressing matches the refresh (freeink copyGrayscaleLsb).
+    if (_uc8279) grayWindowInX3Uc8279();
     auto *buf = const_cast<uint8_t *>(lsbBuffer);
     uint8_t rowTmp[128];
     for (uint16_t top = 0, bot = displayHeight - 1; top < bot; top++, bot--) {
@@ -1214,6 +1448,7 @@ void EInkDisplay::copyGrayscaleLsbBuffers(const uint8_t *lsbBuffer) {
       memcpy(rowA, rowB, displayWidthBytes);
       memcpy(rowB, rowTmp, displayWidthBytes);
     }
+    if (_uc8279) sendCommand(CMD_X3_PARTIAL_OUT);
     _x3GrayState.lsbValid = true;
     return;
   }
@@ -1232,6 +1467,7 @@ void EInkDisplay::copyGrayscaleMsbBuffers(const uint8_t *msbBuffer) {
     }
 
     // X3 grayscale: write MSB plane raw to "new" RAM (DTM2).
+    if (_uc8279) grayWindowInX3Uc8279();  // see copyGrayscaleLsbBuffers
     auto *buf = const_cast<uint8_t *>(msbBuffer);
     uint8_t rowTmp[128];
     for (uint16_t top = 0, bot = displayHeight - 1; top < bot; top++, bot--) {
@@ -1251,6 +1487,7 @@ void EInkDisplay::copyGrayscaleMsbBuffers(const uint8_t *msbBuffer) {
       memcpy(rowA, rowB, displayWidthBytes);
       memcpy(rowB, rowTmp, displayWidthBytes);
     }
+    if (_uc8279) sendCommand(CMD_X3_PARTIAL_OUT);
     return;
   }
   setRamArea(0, 0, displayWidth, displayHeight);
@@ -1354,6 +1591,7 @@ void EInkDisplay::cleanupGrayscaleBuffers(const uint8_t *bwBuffer) {
 
     // Rebase both X3 planes from restored BW buffer. Y-flip once, send to
     // both RAMs (same data), flip back.
+    if (_uc8279) grayWindowInX3Uc8279();  // see copyGrayscaleLsbBuffers
     auto *buf = const_cast<uint8_t *>(bwBuffer);
     uint8_t rowTmp[128];
     for (uint16_t top = 0, bot = displayHeight - 1; top < bot; top++, bot--) {
@@ -1376,6 +1614,8 @@ void EInkDisplay::cleanupGrayscaleBuffers(const uint8_t *bwBuffer) {
       memcpy(rowA, rowB, displayWidthBytes);
       memcpy(rowB, rowTmp, displayWidthBytes);
     }
+
+    if (_uc8279) sendCommand(CMD_X3_PARTIAL_OUT);
 
     // Both planes now hold the rebased BW frame, not grayscale planes, so the
     // next displayGrayscaleBase() can take the differential happy path. This is
@@ -1406,6 +1646,11 @@ void EInkDisplay::displayBuffer(RefreshMode mode, const bool turnOffScreen) {
   // If currently in grayscale mode, revert first to black/white
   if (inGrayscaleMode) {
     grayscaleRevert();
+  }
+
+  if (_x3Mode && _uc8279) {
+    displayBufferX3Uc8279(mode, turnOffScreen);
+    return;
   }
 
   if (_x3Mode) {
@@ -1612,6 +1857,89 @@ void EInkDisplay::displayBuffer(RefreshMode mode, const bool turnOffScreen) {
 #endif
 }
 
+// UC8279d B/W refresh — ported from freeink-sdk Uc8279Driver::displayStart /
+// displayFinish, run synchronously. Key contrasts with the UC8253 path above,
+// verified against the live stock firmware by the freeink RE:
+//
+//   * GC vs DU is ONLY a waveform-bank choice — BOTH diff the new frame
+//     (DTM2) against the REAL previous frame in DTM1. There is no "fill DTM1
+//     white every full sync" here: BW_GC's WW!=KW / WK!=KK means it clears
+//     via the true old->new transition, and forcing DTM1 white makes prior
+//     content ghost through. DTM1 is seeded white ONLY on the first paint,
+//     when no previous frame exists yet.
+//   * There is no HALF-tier bank: any non-FAST request runs GC.
+//   * No post-full settle / condition passes (UC8253-specific workarounds).
+//   * CDI is a single byte: 0x97 first refresh, 0xD7 after.
+void EInkDisplay::displayBufferX3Uc8279(RefreshMode mode, bool turnOffScreen) {
+  // Use GC (strong clear) for Full/Half, the first paint, a forced resync,
+  // and while the boot initial-full budget is unspent (CrossPoint paints the
+  // first content screens with FAST); DU only for a Fast request with a
+  // valid baseline.
+  const bool useGc = (mode != FAST_REFRESH) || !_x3RedRamSynced ||
+                     _x3ForceFullSyncNext || _x3InitialFullSyncsRemaining > 0;
+  if (Serial)
+    Serial.printf("[%lu]   X3U_%s\n", millis(), useGc ? "GC" : "DU");
+
+  // Re-enter the full-panel PTL window explicitly (not a bare PTIN): a
+  // preceding region-windowed pass (preconditionGrayscale) may have left a
+  // smaller PTL behind, which would misalign every plane write below.
+  grayWindowInX3Uc8279();
+
+  // KW planes: OLD (DTM1) + NEW (DTM2). Seed OLD white ONLY on the first
+  // paint; every later refresh diffs against the OLD plane synced to the
+  // last displayed frame at the end of this function.
+  if (!_x3RedRamSynced) {
+    fillPlaneX3(CMD_X3_DTM1, 0xFF);
+    sendCommand(CMD_X3_DATA_STOP);
+  } else if (_darkBackground && !useGc) {
+    // Inverted content: a DU fast idles unchanged pixels, so the light
+    // residue of every white->black transition parks in the black background
+    // and accumulates between GC passes. Rewrite the OLD plane as the
+    // complement of the target: every pixel classifies as changed and is
+    // re-driven toward its target — optically invisible on pixels already at
+    // their endpoint. The DTM1 sync below restores the true baseline.
+    sendPlaneX3(CMD_X3_DTM1, frameBuffer, true);
+    sendCommand(CMD_X3_DATA_STOP);
+  }
+  sendPlaneX3(CMD_X3_DTM2, frameBuffer, false);
+  sendCommand(CMD_X3_DATA_STOP);
+
+  sendCommandDataByteX3(CMD_X3_VCOM_DATA_INTERVAL,
+                        _uc8279FirstRefresh ? X3U_CDI_FIRST : X3U_CDI_LATER);
+  loadLutBankX3Uc8279(useGc ? lut_x3u_bw_gc : lut_x3u_bw_du);
+
+  // PON (if off) + DRF + completion wait. pollBusy's X3 branch already waits
+  // for the busy-assert edge before the completion edge, covering freeink's
+  // separate "confirm the waveform started" poll.
+  triggerRefreshX3(/*turnOffScreen=*/false, useGc ? "(gc)" : "(du)");
+
+  // Restore the later-refresh CDI (border hold), then sync the OLD plane with
+  // the just-displayed frame so the NEXT refresh (GC or DU) diffs against the
+  // real on-screen content. This MUST happen while still inside the PTIN
+  // window (before PTOUT): the DTM2 write above is windowed, so DTM1 must use
+  // the same window or the two planes misalign and a DU diff drives garbage.
+  sendCommandDataByteX3(CMD_X3_VCOM_DATA_INTERVAL, X3U_CDI_LATER);
+  sendPlaneX3(CMD_X3_DTM1, frameBuffer, false);
+  sendCommand(CMD_X3_DATA_STOP);
+  sendCommand(CMD_X3_PARTIAL_OUT);
+
+  if (turnOffScreen) {
+    sendCommand(CMD_X3_POWER_OFF);
+    waitForRefresh(" X3U_POF");
+    isScreenOn = false;
+  }
+
+  _x3RedRamSynced = true;
+  _uc8279FirstRefresh = false;
+  _x3ForceFullSyncNext = false;
+  _x3ForcedConditionPassesNext = 0;
+  if (useGc && _x3InitialFullSyncsRemaining > 0) _x3InitialFullSyncsRemaining--;
+  // Divergence from freeink (which leaves _lsbValid to the gray path): the
+  // UC8253 path clears it after every B/W refresh so displayGrayscaleBase()
+  // can take its differential happy path; keep the same defensive reset here.
+  _x3GrayState.lsbValid = false;
+}
+
 // EXPERIMENTAL: Windowed update support
 // Displays only a rectangular region of the frame buffer, preserving the rest
 // of the screen. Requirements: x and w must be byte-aligned (multiples of 8
@@ -1718,6 +2046,37 @@ void EInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
 void EInkDisplay::displayGrayBuffer(const bool turnOffScreen,
                                     const unsigned char *lut,
                                     const bool factoryMode) {
+  if (_x3Mode && _uc8279) {
+    // UC8279d 4-level grayscale (freeink displayGray): the XTF_AA external
+    // bank resolves the 4 levels from the (LSB->DTM1, MSB->DTM2) planes. This
+    // variant has no separate factory bank — the waveform is always XTF_AA;
+    // factoryMode only decides whether a revert is owed afterwards.
+    drawGrayscale = false;
+    if (!_x3GrayState.lsbValid) {
+      return;
+    }
+    (void)lut;
+    inGrayscaleMode = !factoryMode;
+    if (Serial)
+      Serial.printf("[%lu]   X3U_GRAY_MODE=xtf_aa\n", millis());
+    // The refresh MUST run in the partial window (like the plane writes);
+    // this also resets PTL to full after any region-windowed pass.
+    grayWindowInX3Uc8279();
+    loadXtfAaX3Uc8279();
+    sendCommandDataByteX3(CMD_X3_VCOM_DATA_INTERVAL,
+                          _uc8279FirstRefresh ? X3U_CDI_FIRST : X3U_CDI_LATER);
+    triggerRefreshX3(turnOffScreen, "(gray)");
+    sendCommand(CMD_X3_PARTIAL_OUT);
+
+    _uc8279FirstRefresh = false;
+    // Gray planes overwrote DTM1/DTM2 — the next B/W turn needs a rebase.
+    _x3RedRamSynced = false;
+    _x3ForceFullSyncNext = false;
+    _x3ForcedConditionPassesNext = 0;
+    _x3GrayState.lsbValid = false;
+    return;
+  }
+
   if (_x3Mode) {
     // X3 uses a different command set from X4 — command bytes 0x20-0x22 are
     // LUT registers on X3 but CTRL/activation commands on X4. The X4 path
@@ -1905,6 +2264,23 @@ void EInkDisplay::setCustomLUT(const bool enabled,
 }
 
 void EInkDisplay::deepSleep() {
+  // UC8279d must take this branch FIRST: the SSD1677 sequence below would be
+  // reinterpreted as LUT-register writes (0x20-0x22) and the trailing 0x10
+  // would open a DTM1 stream. POF then DSLP with the 0xA5 check code
+  // (freeink Uc8279Driver::deepSleep). Wake requires the hardware reset that
+  // begin() already performs.
+  if (_uc8279) {
+    if (isScreenOn) {
+      sendCommand(CMD_X3_POWER_OFF);
+      waitForRefresh(" X3U power-down");
+      isScreenOn = false;
+    }
+    if (Serial)
+      Serial.printf("[%lu]   Entering deep sleep mode (UC8279)...\n", millis());
+    sendCommandDataByteX3(CMD_X3U_DEEP_SLEEP, 0xA5);
+    return;
+  }
+
   if (Serial)
     Serial.printf("[%lu]   Preparing display for deep sleep...\n", millis());
 

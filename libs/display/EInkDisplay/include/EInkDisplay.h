@@ -20,6 +20,19 @@ class EInkDisplay {
   // Set X3 panel geometry and mode (must be called before begin())
   void setDisplayX3();
 
+  // Select the UC8279d controller variant found on newer X3 production
+  // units (same 792x528 glass and pins, different silicon). Must be called
+  // AFTER setDisplayX3() and before begin(). Only sets the variant flag —
+  // setDisplayDimensions() would reset _x3Mode, so it must not be re-run.
+  void setDisplayX3Uc8279();
+
+  // Hint the panel driver that rendered content has a dark (inverted)
+  // background. Only the UC8279 differential fast path consumes it: a DU
+  // fast idles unchanged pixels, so white->black residue accumulates in a
+  // black background between GC passes unless the OLD plane is rewritten as
+  // the complement of the target (see displayBuffer's UC8279 branch).
+  void setBackgroundHint(bool darkBackground) { _darkBackground = darkBackground; }
+
   // Initialize the display hardware and driver
   void begin();
 
@@ -142,6 +155,17 @@ class EInkDisplay {
   uint16_t displayWidthBytes = DISPLAY_WIDTH_BYTES;
   uint32_t bufferSize = BUFFER_SIZE;
   bool _x3Mode = false;
+  // UC8279d controller variant (newer X3 units). State reuse vs the
+  // freeink-sdk Uc8279Driver this path is ported from:
+  //   _oldPlaneValid          -> _x3RedRamSynced
+  //   _firstRefresh           -> _uc8279FirstRefresh
+  //   _initialFullsRemaining  -> _x3InitialFullSyncsRemaining
+  //   _forceFullSyncNext      -> _x3ForceFullSyncNext
+  //   _inGrayscaleMode        -> inGrayscaleMode
+  //   _lsbValid               -> _x3GrayState.lsbValid
+  bool _uc8279 = false;
+  bool _uc8279FirstRefresh = true;  // CDI 0x97 on first refresh, 0xD7 after
+  bool _darkBackground = false;     // see setBackgroundHint()
   bool _x3RedRamSynced = false;
   struct X3GrayState {
     bool lastBaseWasPartial = false;
@@ -221,6 +245,24 @@ class EInkDisplay {
   // Power-on if needed, trigger refresh, optionally power-off. The `tag`
   // string is included verbatim in busy-wait log lines.
   void triggerRefreshX3(bool turnOffScreen, const char* tag);
+
+  // UC8279d (newer X3) primitives — ported from freeink-sdk Uc8279Driver.
+  // Replay the power-on register script ({cmd, len, data...} records). The
+  // UC8279d modules ship a BLANK MTP, so the host must supply PSR, drive
+  // voltages (PWR/VDCS), booster and PLL — without this nothing develops.
+  void sendInitScriptX3Uc8279();
+  // Load a command-prefixed 5x43 waveform bank: byte 0 of each row is the
+  // LUT register (0x20-0x24), the remaining 42 bytes are its data.
+  void loadLutBankX3Uc8279(const uint8_t (*bank)[43]);
+  // Load the raw (non-prefixed) 5x49 XTF_AA grayscale tables.
+  void loadXtfAaX3Uc8279();
+  // PTIN + the full-panel 792x528 PTL window the init sets. Plane writes and
+  // refreshes must run inside this window so 99-byte rows stay aligned (the
+  // controller's native frame is 800x600); also resets PTL after any
+  // region-windowed pass (preconditionGrayscale) left a smaller window.
+  void grayWindowInX3Uc8279();
+  // B/W refresh path (GC full / DU fast differential).
+  void displayBufferX3Uc8279(RefreshMode mode, bool turnOffScreen);
 };
 
 // Factory LUTs extracted from firmware V3.1.9_CH_X4_0117.bin.

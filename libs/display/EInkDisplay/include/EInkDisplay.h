@@ -175,11 +175,14 @@ class EInkDisplay {
   uint8_t _x3InitialFullSyncsRemaining = 0;
   bool _x3ForceFullSyncNext = false;
   uint8_t _x3ForcedConditionPassesNext = 0;
-  // Frame buffer (statically allocated)
-  uint8_t frameBuffer0[MAX_BUFFER_SIZE];
+  // Frame buffer (statically allocated). alignas(4): bulk helpers reinterpret
+  // this as uint32_t* (sendPlaneX3's invertBuffer); the preceding bool/int8
+  // members leave the natural offset at 4n+2, which is an unaligned word
+  // access RISC-V faults on.
+  alignas(4) uint8_t frameBuffer0[MAX_BUFFER_SIZE];
   uint8_t* frameBuffer;
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
-  uint8_t frameBuffer1[MAX_BUFFER_SIZE];
+  alignas(4) uint8_t frameBuffer1[MAX_BUFFER_SIZE];
   uint8_t* frameBufferActive;
 #endif
 

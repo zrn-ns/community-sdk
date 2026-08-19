@@ -516,6 +516,11 @@ void EInkDisplay::requestResync(uint8_t settlePasses) {
 
 void EInkDisplay::skipInitialResync() {
   if (!_x3Mode) return;
+  // UC8279: unsafe — the UC8253 init clears both DTM planes to white, so
+  // "the RAM already matches a displayed frame" holds; the UC8279 init only
+  // replays registers and leaves RAM uninitialized, so claiming
+  // _x3RedRamSynced here would make the first refresh diff against garbage.
+  if (_uc8279) return;
   _x3InitialFullSyncsRemaining = 0;
   _x3RedRamSynced = true;
 }
@@ -1874,7 +1879,9 @@ void EInkDisplay::displayBufferX3Uc8279(RefreshMode mode, bool turnOffScreen) {
   // Use GC (strong clear) for Full/Half, the first paint, a forced resync,
   // and while the boot initial-full budget is unspent (CrossPoint paints the
   // first content screens with FAST); DU only for a Fast request with a
-  // valid baseline.
+  // valid baseline. Note the wake-from-off HALF promotion in displayBuffer()
+  // (a CrossPoint policy, not part of the freeink reference) applies before
+  // this function, and any non-FAST mode lands on GC here.
   const bool useGc = (mode != FAST_REFRESH) || !_x3RedRamSynced ||
                      _x3ForceFullSyncNext || _x3InitialFullSyncsRemaining > 0;
   if (Serial)
